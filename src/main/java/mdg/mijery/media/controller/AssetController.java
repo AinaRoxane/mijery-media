@@ -77,8 +77,9 @@ public class AssetController {
                     .body(Map.of("success", false, "message", "Unsupported file type: " + mime));
         }
 
+        MediaAsset asset = null;
         try {
-            MediaAsset asset = MediaAsset.builder()
+            asset = MediaAsset.builder()
                     .ownerSub(UUID.fromString(ownerSub))
                     .clientId(product)
                     .kind(AssetKind.IMAGE)
@@ -142,8 +143,27 @@ public class AssetController {
                     asset.getId(), mime, file.getSize(), variantUrls, watermarkedUrl));
 
         } catch (Exception e) {
+            // A failed upload must not leave a PENDING row and a half-written original
+            // behind: the caller never learns the asset id, so nothing could ever
+            // reference — or clean up — what was written before the failure.
+            discard(asset, product);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body("Upload failed: " + e.getMessage());
+        }
+    }
+
+    /** Best-effort cleanup of a partially written asset; the original error still wins. */
+    private void discard(MediaAsset asset, String product) {
+        if (asset == null || asset.getId() == null) {
+            return;
+        }
+        try {
+            storage.deleteAsset(product, asset.getId());
+        } catch (Exception ignored) {
+        }
+        try {
+            assetRepo.delete(asset);
+        } catch (Exception ignored) {
         }
     }
 

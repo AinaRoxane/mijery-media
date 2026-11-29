@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockMultipartFile;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -26,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -111,5 +113,19 @@ class AssetControllerTest {
         assertThat(body).isNotNull();
         assertThat(body.watermarkedVariant()).isNull();
         verify(imageProcessor, never()).generateWatermarkedVariant(any(), anyInt(), any());
+    }
+
+    @Test
+    void aFailedUploadRemovesThePendingRowAndItsFiles() throws Exception {
+        when(imageProcessor.reencodeOriginal(any()))
+                .thenThrow(new IOException("vips command failed with exit code 1: unknown flag"));
+
+        ResponseEntity<?> response = controller.upload(png(), "PUBLIC",
+                UUID.randomUUID().toString(), "mdg-chronicles");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(response.getBody()).asString().contains("vips command failed");
+        verify(storage).deleteAsset(eq("mdg-chronicles"), any());
+        verify(assetRepo).delete(any(MediaAsset.class));
     }
 }

@@ -90,9 +90,9 @@ public class ImageProcessingService {
         }
         Path output = temp(input.getParent(), "clean", ".webp");
         try {
-            runVips("thumbnail", input.toString(), output.toString(),
-                    "--size", "99999", // keep original dimensions
-                    "-o", "[Q=90]");
+            runVips("thumbnail", input.toString(), output + "[Q=90]",
+                    "99999", // width cap: keep original dimensions
+                    "--size", "down"); // and never upscale
             return Files.readAllBytes(output);
         } finally {
             deleteQuietly(output);
@@ -109,8 +109,8 @@ public class ImageProcessingService {
         }
         Path output = temp(original.getParent(), "var_" + width, ".webp");
         try {
-            runVips("thumbnail", original.toString(), output.toString(),
-                    String.valueOf(width), "-o", "[Q=85]");
+            runVips("thumbnail", original.toString(), output + "[Q=85]",
+                    String.valueOf(width), "--size", "down");
             return Files.readAllBytes(output);
         } finally {
             deleteQuietly(output);
@@ -138,8 +138,8 @@ public class ImageProcessingService {
         Path overlay = temp(dir, "wm_" + width, ".webp");
         Path output = temp(dir, "wmout_" + width, ".webp");
         try {
-            runVips("thumbnail", original.toString(), base.toString(),
-                    String.valueOf(width), "-o", "[Q=85]");
+            runVips("thumbnail", original.toString(), base + "[Q=85]",
+                    String.valueOf(width), "--size", "down");
 
             int[] baseSize = imageSize(base);
             if (baseSize[0] <= 1 || baseSize[1] <= 1) {
@@ -147,8 +147,8 @@ public class ImageProcessingService {
             }
 
             int overlayWidth = Math.min(baseSize[0] / 3, Math.max(24, baseSize[0] * 12 / 100));
-            runVips("thumbnail", watermark.toString(), overlay.toString(),
-                    String.valueOf(overlayWidth));
+            runVips("thumbnail", watermark.toString(), overlay + "[Q=90]",
+                    String.valueOf(overlayWidth), "--size", "down");
             int[] overlaySize = imageSize(overlay);
             if (overlaySize[0] <= 0 || overlaySize[1] <= 0) {
                 return null;
@@ -158,8 +158,10 @@ public class ImageProcessingService {
             int x = Math.max(0, baseSize[0] - overlaySize[0] - margin);
             int y = Math.max(0, baseSize[1] - overlaySize[1] - margin);
 
-            runVips("composite2", base.toString(), overlay.toString(), output.toString(),
-                    "--x", String.valueOf(x), "--y", String.valueOf(y));
+            // composite2 takes the blend mode as a required argument; without it vips
+            // exits with "too few arguments".
+            runVips("composite2", base.toString(), overlay.toString(), output + "[Q=85]",
+                    "over", "--x", String.valueOf(x), "--y", String.valueOf(y));
             return Files.readAllBytes(output);
         } finally {
             deleteQuietly(base, overlay, output);
@@ -179,7 +181,7 @@ public class ImageProcessingService {
         }
         Path temp = temp(output.getParent(), "logo", ".webp");
         try {
-            runVips("thumbnail", input.toString(), temp.toString(), "512", "-o", "[Q=90]");
+            runVips("thumbnail", input.toString(), temp + "[Q=90]", "512", "--size", "down");
             Files.move(temp, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             return true;
         } finally {
@@ -207,7 +209,7 @@ public class ImageProcessingService {
         Path alpha = temp(dir, "wmalpha", ".v");
         Path scaledAlpha = temp(dir, "wmalpha_s", ".v");
         try {
-            runVips("thumbnail", input.toString(), base.toString(), "512");
+            runVips("thumbnail", input.toString(), base.toString(), "512", "--size", "down");
             int bands = imageBands(base);
             Path coloured = base;
 
@@ -234,8 +236,10 @@ public class ImageProcessingService {
                 return true;
             }
 
-            runVips("extract_band", coloured.toString(), rgb.toString(), "0", "3");
-            runVips("extract_band", coloured.toString(), alpha.toString(), "3", "1");
+            // extract_band's "number of bands" is an optional argument (--n), not a
+            // positional one: passing "3" positionally makes vips report "too many arguments".
+            runVips("extract_band", coloured.toString(), rgb.toString(), "0", "--n", "3");
+            runVips("extract_band", coloured.toString(), alpha.toString(), "3", "--n", "1");
             runVips("linear", alpha.toString(), scaledAlpha.toString(),
                     String.valueOf(factor), "0");
             runVips("bandjoin", rgb + " " + scaledAlpha, output.toString());
@@ -267,18 +271,30 @@ public class ImageProcessingService {
         return variantWidths;
     }
 
+    /**
+     * Runs a vips operation, folding stderr into the exception message.
+     *
+     * <p>Command-line rules this class relies on (vips 8.12+): output options are part
+     * of the output filename ({@code out.webp[Q=85]}), required image output comes
+     * before required scalar arguments ({@code thumbnail in out 320}), array arguments
+     * are space separated in one argument ({@code bandjoin "a.v b.v" out.v}), and
+     * optional arguments need their flag ({@code extract_band in out 0 --n 3}).
+     */
     private void runVips(String... args) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder();
         pb.command(concat(vipsBin, args));
         pb.redirectErrorStream(true);
         Process process = pb.start();
-        // Drain output
+        // Keep the output: when vips fails it explains why on stderr, and swallowing
+        // that turns a one-line diagnosis into a 500 with no clue in it.
+        String output;
         try (InputStream is = process.getInputStream()) {
-            is.readAllBytes();
+            output = new String(is.readAllBytes(), StandardCharsets.UTF_8).trim();
         }
         int exitCode = process.waitFor();
         if (exitCode != 0) {
-            throw new IOException("vips command failed with exit code " + exitCode);
+            throw new IOException("vips command failed with exit code " + exitCode
+                    + (output.isEmpty() ? "" : ": " + output));
         }
     }
 
