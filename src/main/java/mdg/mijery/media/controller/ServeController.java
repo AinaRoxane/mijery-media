@@ -87,7 +87,13 @@ public class ServeController {
 
             byte[] data = Files.readAllBytes(filePath);
             HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.parseMediaType(asset.getMime().replace("image/", "image/")));
+            // Variants are always re-encoded WebP (see ImageProcessingService),
+            // while `asset.getMime()` is the *original* upload's type (often
+            // image/jpeg). Advertising the original type for WebP bytes is wrong,
+            // and combined with `X-Content-Type-Options: nosniff` it can make
+            // strict clients refuse to decode the image.
+            String contentType = "webp".equals(format) ? "image/webp" : asset.getMime();
+            headers.setContentType(MediaType.parseMediaType(contentType));
             if (asset.getVisibility() == mdg.mijery.media.domain.Visibility.PUBLIC) {
                 // Immutable cache for public assets (content-hash in key)
                 headers.setCacheControl(CacheControl.maxAge(365, java.util.concurrent.TimeUnit.DAYS).cachePublic().immutable());
