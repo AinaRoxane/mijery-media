@@ -13,13 +13,14 @@ bytes itself: it stores an **asset id** and lets this service deliver the pixels
 
 | Item | Value |
 |---|---|
-| Language / runtime | Java 21, Spring Boot 3.5.x |
+| Language / runtime | Java 21, Spring Boot 3.5.0 |
 | HTTP port | `${PORT:8090}` |
 | Database | PostgreSQL, default `mijery_media` |
 | Schema | Liquibase (`001-media-schema`, `002-tenant-storage`) |
 | Image engine | **libvips** (`MIJERY_MEDIA_VIPS_BIN`, default `vips` on `PATH`) |
 | Storage | `${MIJERY_MEDIA_STORAGE_DIR:./media-storage}` + `${MIJERY_MEDIA_LOGO_DIR:./logo-storage}` |
 | Sessions | none (stateless) |
+| Asset kinds | `IMAGE` / `AUDIO` / `VIDEO` exist in the schema (`media_asset.kind`); the current upload endpoint produces `IMAGE` (webp variants) only |
 | UI | **none** — anything outside `/media`, `/logo`, `/api` is denied |
 
 ## 2. Security model
@@ -29,7 +30,7 @@ Three zones, one filter (`ServiceTokenFilter`):
 | Zone | Access | Used by |
 |---|---|---|
 | `GET /media/**`, `GET /logo/**` | public | browsers, `<img>` tags |
-| `/api/**` | role `SERVICE`, i.e. a shared bearer token | chronicles-api, mijery-sso |
+| `/api/**` | shared service token `X-Mijery-Service-Token` (grants role `SERVICE`; disabled only while the token is unset, dev) | chronicles-api, mijery-sso |
 | everything else | `denyAll()` | nobody — this service has no UI |
 
 The shared token is `MIJERY_MEDIA_SERVICE_TOKEN`, configured identically here and in every
@@ -47,12 +48,13 @@ Everything is tenant-scoped by the OAuth **client id**, slugified once by `Tenan
 ```
 media-storage/
   mdg_chronicles/
-    <assetId>/
-      original.<ext>
-      320.webp  640.webp  1080.webp  1600.webp
-      320-wm.webp  (only for PROTECTED assets with a product logo)
+    originals/<assetId>.<ext>            (re-encoded by libvips; EXIF stripped)
+    variants/<assetId>/320.webp  640.webp  1080.webp  1600.webp
+    variants/<assetId>/<w>-wm.webp       (only for PROTECTED assets with a product logo)
 logo-storage/
-  mdg_chronicles/logo.<ext>
+  mdg_chronicles/
+    logo.webp        (normalized product logo, longest side ≤ 512 px)
+    watermark.webp   (logo composited at MIJERY_MEDIA_WATERMARK_OPACITY, used for -wm variants)
 ```
 
 `TenantPaths.slug()` is the only place a client id becomes a filesystem segment. It is
@@ -69,14 +71,16 @@ registered), so the directory is stable too.
 ## 4. Upload pipeline
 
 ```
-POST /api/assets (multipart, service token)
-   ├─ size check      ≤ MIJERY_MEDIA_MAX_UPLOAD_BYTES (10 MB)
-   ├─ mime allow-list image/jpeg|png|webp|gif
-   ├─ store original  media-storage/<tenant>/<assetId>/original.<ext>
-   ├─ ImageProcessingService (libvips)
-   │     for each width in 320,640,1080,1600  →  <w>.webp
-   │     never upscale: a 500 px source yields 320 only
-   └─ row in `assets` (id, client, mime, width, height, bytes, visibility, created_at)
+POST /api/assets (multipart: file, ownerSub, clientId, visibility; service token)
+   ├─ tenant check     clientId → TenantPaths.slug() (fails closed → 400)
+   ├─ size check       ≤ MIJERY_MEDIA_MAX_UPLOAD_BYTES (10 MB) → 413
+   ├─ mime allow-list  image/jpeg|png|webp|gif → 400 otherwise
+   ├─ store original   media-storage/<slug>/originals/<assetId>.<ext>
+   ├─ ImageProcessingService (libvips) re-encodes; for each width in 320,640,1080,1600 → <w>.webp
+   │     (never upscales pixels, but a file is written for every configured width)
+   ├─ row in `media_asset` (id, owner_sub, client_id, kind=IMAGE, visibility, original_key,
+   │                        mime, bytes, sha-256 hash, status) + one `media_variant` row per width
+   └─ status PENDING → READY; a failed upload deletes the partial file and row
 ```
 
 Deleting an asset (`DELETE /api/assets/{id}`) removes the row **and** every file for it. This

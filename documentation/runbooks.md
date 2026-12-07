@@ -35,8 +35,9 @@ curl -s -o /dev/null -w 'api-no-token:%{http_code}\n' http://localhost:8090/api/
 curl -s -o /dev/null -w 'media-unknown:%{http_code}\n' http://localhost:8090/media/00000000-0000-0000-0000-000000000000/320.webp  # 404 (public zone)
 printf 'x' > /tmp/notanimage.txt
 curl -s -o /dev/null -w 'upload-bad-mime:%{http_code}\n' -X POST \
-  -H "Authorization: Bearer $TOKEN" -F file=@/tmp/notanimage.txt -F clientId=mdg-chronicles \
-  http://localhost:8090/api/assets    # 415
+  -H "X-Mijery-Service-Token: $TOKEN" -F file=@/tmp/notanimage.txt \
+  -F clientId=mdg-chronicles -F ownerSub=00000000-0000-0000-0000-000000000000 \
+  http://localhost:8090/api/assets    # 400 (unsupported mime)
 ```
 
 ## 3. Environment
@@ -77,17 +78,18 @@ curl -s -o /dev/null -w 'upload-bad-mime:%{http_code}\n' -X POST \
 ### Where is an asset?
 
 ```bash
-find media-storage -name '<assetId>' -type d
-ls -la media-storage/*/<assetId>/
-# original.jpg  320.webp  640.webp  1080.webp  1600.webp
+find media-storage -path "*variants/<assetId>" -type d
+ls -la media-storage/*/originals/<assetId>.*
+ls -la media-storage/*/variants/<assetId>/
+# 320.webp  640.webp  1080.webp  1600.webp   [<w>-wm.webp …]
 ```
 
 ### How much space, and what is worth deleting?
 
 ```sql
 SELECT pg_size_pretty(sum(bytes)::bigint) AS originals,
-       count(*)                            AS assets
-FROM assets;
+       count(*)                            AS media_assets
+FROM media_asset;
 ```
 
 Files on disk are roughly `original + Σ(variants)`. A quick disk audit:
@@ -100,10 +102,10 @@ find media-storage -name '*.webp' | wc -l
 ### Delete an asset (irreversible)
 
 ```bash
-curl -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8090/api/assets/<id>
+curl -X DELETE -H "X-Mijery-Service-Token: $TOKEN" http://localhost:8090/api/assets/<id>
 ```
 
-Chronicles calls this when a panel/chapter/book is deleted. Deleting rows in `assets` **by
+Chronicles calls this when a panel/chapter/book is deleted. Deleting rows in `media_asset` **by
 hand** orphans files: always go through the API.
 
 ## 6. Backup / restore
